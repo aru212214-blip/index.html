@@ -1,1 +1,362 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Scan Social</title>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 20px;
+  font-family: Arial, sans-serif;
+  color: white;
+  background: #071426;
+}
+
+.container {
+  max-width: 480px;
+  margin: 25px auto;
+  padding: 22px;
+  background: #12243b;
+  border-radius: 18px;
+}
+
+h1 { text-align: center; }
+
+input {
+  width: 100%;
+  padding: 13px;
+  margin: 8px 0;
+  border: 1px solid #52647a;
+  border-radius: 9px;
+  background: #071426;
+  color: white;
+}
+
+button {
+  width: 100%;
+  padding: 13px;
+  margin: 7px 0;
+  border: 0;
+  border-radius: 9px;
+  background: #2878f0;
+  color: white;
+  font-size: 16px;
+}
+
+button:disabled { opacity: .5; }
+
+video {
+  width: 100%;
+  border-radius: 12px;
+  background: black;
+  margin-top: 12px;
+  transform: scaleX(-1);
+}
+
+#status {
+  text-align: center;
+  padding: 12px;
+  color: #75d9ff;
+}
+
+.hidden { display: none; }
+</style>
+</head>
+
+<body>
+
+<div class="container">
+  <h1>Face Scan Social</h1>
+  <p>अपने अकाउंट में लॉगिन करें</p>
+
+  <section id="authSection">
+    <input id="email" type="email" placeholder="Email">
+    <input id="password" type="password" placeholder="Password">
+
+    <button id="signupBtn">Create Account</button>
+    <button id="loginBtn">Login</button>
+  </section>
+
+  <section id="appSection" class="hidden">
+    <p id="welcome"></p>
+
+    <h3>अपना Face Scan करें</h3>
+
+    <video id="camera" autoplay muted playsinline></video>
+
+    <button id="startBtn">Start Face Scan</button>
+    <button id="stopBtn">Stop Camera</button>
+
+    <div id="status">Camera अभी बंद है।</div>
+
+    <h3>अपने Social Accounts जोड़ें</h3>
+
+    <input id="instagram"
+      type="url"
+      placeholder="Instagram Profile URL">
+
+    <input id="facebook"
+      type="url"
+      placeholder="Facebook Profile URL">
+
+    <button id="saveBtn">Save My Accounts</button>
+
+    <button id="instagramBtn">Open My Instagram</button>
+    <button id="facebookBtn">Open My Facebook</button>
+
+    <button id="logoutBtn">Logout</button>
+  </section>
+</div>
+
+<script>
+const SUPABASE_URL = "YOUR_SUPABASE_PROJECT_URL";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY";
+
+const db = window.supabase.createClient(
+  SUPABASE_URL,
+  SUPABASE_ANON_KEY
+);
+
+const $ = id => document.getElementById(id);
+
+let currentUser = null;
+let stream = null;
+let scanTimer = null;
+let modelsReady = false;
+
+function message(text) {
+  $("status").textContent = text;
+}
+
+function validUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+async function signup() {
+  const email = $("email").value.trim();
+  const password = $("password").value;
+
+  if (!email || password.length < 6) {
+    alert("Email भरें और कम से कम 6 अक्षर का Password रखें।");
+    return;
+  }
+
+  const { error } = await db.auth.signUp({
+    email,
+    password
+  });
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  alert("Account बनाया गया। यदि Email confirmation माँगा जाए तो अपना Email verify करें।");
+}
+
+async function login() {
+  const email = $("email").value.trim();
+  const password = $("password").value;
+
+  const { error } = await db.auth.signInWithPassword({
+    email,
+    password
+  });
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  await loadUser();
+}
+
+async function loadUser() {
+  const { data, error } = await db.auth.getUser();
+
+  if (error || !data.user) return;
+
+  currentUser = data.user;
+
+  $("authSection").classList.add("hidden");
+  $("appSection").classList.remove("hidden");
+  $("welcome").textContent = "Logged in: " + currentUser.email;
+
+  await loadProfiles();
+}
+
+async function loadProfiles() {
+  const { data, error } = await db
+    .from("social_profiles")
+    .select("instagram_url, facebook_url")
+    .eq("user_id", currentUser.id)
+    .maybeSingle();
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  if (data) {
+    $("instagram").value = data.instagram_url || "";
+    $("facebook").value = data.facebook_url || "";
+  }
+}
+
+async function saveProfiles() {
+  if (!currentUser) return;
+
+  const instagram = $("instagram").value.trim();
+  const facebook = $("facebook").value.trim();
+
+  if (
+    (instagram && !validUrl(instagram)) ||
+    (facebook && !validUrl(facebook))
+  ) {
+    alert("कृपया सही HTTPS profile links डालें।");
+    return;
+  }
+
+  const { error } = await db
+    .from("social_profiles")
+    .upsert({
+      user_id: currentUser.id,
+      instagram_url: instagram || null,
+      facebook_url: facebook || null,
+      updated_at: new Date().toISOString()
+    }, {
+      onConflict: "user_id"
+    });
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  alert("आपके Social Account Links सेव हो गए!");
+}
+
+async function startScan() {
+  try {
+    message("Face Detection Model लोड हो रहा है...");
+
+    if (!modelsReady) {
+      const modelURL =
+        "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights";
+
+      await faceapi.nets.tinyFaceDetector.loadFromUri(modelURL);
+      modelsReady = true;
+    }
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user" },
+      audio: false
+    });
+
+    $("camera").srcObject = stream;
+
+    await new Promise(resolve => {
+      $("camera").onloadedmetadata = resolve;
+    });
+
+    message("कैमरा चालू है। चेहरे के सामने आएँ।");
+
+    scanTimer = setInterval(async () => {
+      if ($("camera").readyState < 2) return;
+
+      try {
+        const faces = await faceapi.detectAllFaces(
+          $("camera"),
+          new faceapi.TinyFaceDetectorOptions()
+        );
+
+        if (faces.length > 0) {
+          message("चेहरा दिखाई दिया! Face Detection Successful.");
+        } else {
+          message("चेहरा नहीं मिला। कैमरे के सामने आएँ।");
+        }
+      } catch (error) {
+        message("Detection में समस्या हुई।");
+      }
+    }, 800);
+
+  } catch (error) {
+    message("Camera शुरू नहीं हुआ: " + error.message);
+  }
+}
+
+function stopScan() {
+  if (scanTimer) {
+    clearInterval(scanTimer);
+    scanTimer = null;
+  }
+
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+
+  $("camera").srcObject = null;
+  message("Camera बंद कर दिया गया।");
+}
+
+function openSocial(id) {
+  const value = $(id).value.trim();
+
+  if (!value || !validUrl(value)) {
+    alert("पहले सही Profile URL सेव करें।");
+    return;
+  }
+
+  window.open(value, "_blank", "noopener,noreferrer");
+}
+
+async function logout() {
+  stopScan();
+
+  const { error } = await db.auth.signOut();
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  currentUser = null;
+  $("appSection").classList.add("hidden");
+  $("authSection").classList.remove("hidden");
+}
+
+$("signupBtn").addEventListener("click", signup);
+$("loginBtn").addEventListener("click", login);
+$("saveBtn").addEventListener("click", saveProfiles);
+$("startBtn").addEventListener("click", startScan);
+$("stopBtn").addEventListener("click", stopScan);
+$("logoutBtn").addEventListener("click", logout);
+
+$("instagramBtn").addEventListener("click", () => {
+  openSocial("instagram");
+});
+
+$("facebookBtn").addEventListener("click", () => {
+  openSocial("facebook");
+});
+
+db.auth.getSession().then(({ data }) => {
+  if (data.session) loadUser();
+});
+</script>
+
+</body>
+</html>
