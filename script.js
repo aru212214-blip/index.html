@@ -1,1 +1,2 @@
-
+const SUPABASE_URL = "अपना_PROJECT_URL";
+const SUPABASE_ANON_KEY = "अपनी_PUBLISHABLE_KEY";
